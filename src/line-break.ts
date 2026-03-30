@@ -41,8 +41,8 @@ function canBreakAfter(kind: SegmentBreakKind): boolean {
   )
 }
 
-function isSimpleCollapsibleSpace(kind: SegmentBreakKind): boolean {
-  return kind === 'space'
+function isCollapsedLineStart(kind: SegmentBreakKind): boolean {
+  return kind === 'space' || kind === 'zero-width-break' || kind === 'soft-hyphen'
 }
 
 function getTabAdvance(lineWidth: number, tabStopAdvance: number): number {
@@ -99,6 +99,18 @@ function findChunkIndexForStart(prepared: PreparedLineBreakData, segmentIndex: n
   return -1
 }
 
+function normalizeLineStartSegmentIndex(
+  prepared: PreparedLineBreakData,
+  segmentIndex: number,
+  endSegmentIndex: number,
+): number {
+  while (segmentIndex < endSegmentIndex) {
+    if (!isCollapsedLineStart(prepared.kinds[segmentIndex]!)) break
+    segmentIndex++
+  }
+  return segmentIndex
+}
+
 export function normalizeLineStart(
   prepared: PreparedLineBreakData,
   start: LineBreakCursor,
@@ -118,13 +130,8 @@ export function normalizeLineStart(
   }
 
   if (segmentIndex < chunk.startSegmentIndex) segmentIndex = chunk.startSegmentIndex
-  while (segmentIndex < chunk.endSegmentIndex) {
-    const kind = prepared.kinds[segmentIndex]!
-    if (kind !== 'space' && kind !== 'zero-width-break' && kind !== 'soft-hyphen') {
-      return { segmentIndex, graphemeIndex: 0 }
-    }
-    segmentIndex++
-  }
+  segmentIndex = normalizeLineStartSegmentIndex(prepared, segmentIndex, chunk.endSegmentIndex)
+  if (segmentIndex < chunk.endSegmentIndex) return { segmentIndex, graphemeIndex: 0 }
 
   if (chunk.consumedEndSegmentIndex >= prepared.widths.length) return null
   return { segmentIndex: chunk.consumedEndSegmentIndex, graphemeIndex: 0 }
@@ -138,67 +145,7 @@ export function countPreparedLines(prepared: PreparedLineBreakData, maxWidth: nu
 }
 
 function countPreparedLinesSimple(prepared: PreparedLineBreakData, maxWidth: number): number {
-  const { widths, kinds, breakableWidths, breakablePrefixWidths } = prepared
-  if (widths.length === 0) return 0
-
-  const engineProfile = getEngineProfile()
-  const lineFitEpsilon = engineProfile.lineFitEpsilon
-
-  let lineCount = 0
-  let lineW = 0
-  let hasContent = false
-
-  function placeOnFreshLine(segmentIndex: number): void {
-    const w = widths[segmentIndex]!
-    if (w > maxWidth && breakableWidths[segmentIndex] !== null) {
-      const gWidths = breakableWidths[segmentIndex]!
-      const gPrefixWidths = breakablePrefixWidths[segmentIndex] ?? null
-      lineW = 0
-      for (let g = 0; g < gWidths.length; g++) {
-        const gw = getBreakableAdvance(
-          gWidths,
-          gPrefixWidths,
-          g,
-          engineProfile.preferPrefixWidthsForBreakableRuns,
-        )
-        if (lineW > 0 && lineW + gw > maxWidth + lineFitEpsilon) {
-          lineCount++
-          lineW = gw
-        } else {
-          if (lineW === 0) lineCount++
-          lineW += gw
-        }
-      }
-    } else {
-      lineW = w
-      lineCount++
-    }
-    hasContent = true
-  }
-
-  for (let i = 0; i < widths.length; i++) {
-    const w = widths[i]!
-    const kind = kinds[i]!
-
-    if (!hasContent) {
-      placeOnFreshLine(i)
-      continue
-    }
-
-    const newW = lineW + w
-    if (newW > maxWidth + lineFitEpsilon) {
-      if (isSimpleCollapsibleSpace(kind)) continue
-      lineW = 0
-      hasContent = false
-      placeOnFreshLine(i)
-      continue
-    }
-
-    lineW = newW
-  }
-
-  if (!hasContent) return lineCount + 1
-  return lineCount
+  return walkPreparedLinesSimple(prepared, maxWidth)
 }
 
 function walkPreparedLinesSimple(
@@ -317,6 +264,11 @@ function walkPreparedLinesSimple(
 
   let i = 0
   while (i < widths.length) {
+    if (!hasContent) {
+      i = normalizeLineStartSegmentIndex(prepared, i, widths.length)
+      if (i >= widths.length) break
+    }
+
     const w = widths[i]!
     const kind = kinds[i]!
 
@@ -341,7 +293,9 @@ function walkPreparedLinesSimple(
       }
 
       if (pendingBreakSegmentIndex >= 0) {
+        const replaySegmentIndex = normalizeLineStartSegmentIndex(prepared, pendingBreakSegmentIndex, widths.length)
         emitCurrentLine(pendingBreakSegmentIndex, 0, pendingBreakPaintWidth)
+        i = replaySegmentIndex
         continue
       }
 
@@ -568,6 +522,11 @@ export function walkPreparedLines(
 
     let i = chunk.startSegmentIndex
     while (i < chunk.endSegmentIndex) {
+      if (!hasContent) {
+        i = normalizeLineStartSegmentIndex(prepared, i, chunk.endSegmentIndex)
+        if (i >= chunk.endSegmentIndex) break
+      }
+
       const kind = kinds[i]!
       const w = kind === 'tab' ? getTabAdvance(lineW, tabStopAdvance) : widths[i]!
 
@@ -605,7 +564,9 @@ export function walkPreparedLines(
           engineProfile.preferEarlySoftHyphenBreak &&
           pendingBreakFitWidth <= maxWidth + lineFitEpsilon
         ) {
+          const replaySegmentIndex = normalizeLineStartSegmentIndex(prepared, pendingBreakSegmentIndex, chunk.endSegmentIndex)
           emitCurrentLine(pendingBreakSegmentIndex, 0, pendingBreakPaintWidth)
+          i = replaySegmentIndex
           continue
         }
 
@@ -622,7 +583,9 @@ export function walkPreparedLines(
         }
 
         if (pendingBreakSegmentIndex >= 0 && pendingBreakFitWidth <= maxWidth + lineFitEpsilon) {
+          const replaySegmentIndex = normalizeLineStartSegmentIndex(prepared, pendingBreakSegmentIndex, chunk.endSegmentIndex)
           emitCurrentLine(pendingBreakSegmentIndex, 0, pendingBreakPaintWidth)
+          i = replaySegmentIndex
           continue
         }
 
