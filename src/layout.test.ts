@@ -416,6 +416,25 @@ describe('layout invariants', () => {
     }])
   })
 
+  test('layoutNextLine replays from a normalized zero-width-break rewind point', () => {
+    const prepared = prepareWithSegments('語\u200B a', FONT)
+    const width = prepared.widths[0]! - 1
+    const expected = layoutWithLines(prepared, width, LINE_HEIGHT)
+
+    const actual = []
+    let cursor = { segmentIndex: 0, graphemeIndex: 0 }
+    while (true) {
+      const line = layoutNextLine(prepared, cursor, width)
+      if (line === null) break
+      actual.push(line)
+      cursor = line.end
+    }
+
+    expect(layout(prepared, width, LINE_HEIGHT).lineCount).toBe(2)
+    expect(expected.lines.map(line => line.text)).toEqual(['語\u200B', 'a'])
+    expect(actual).toEqual(expected.lines)
+  })
+
   test('breaks long words at grapheme boundaries and keeps both layout APIs aligned', () => {
     const prepared = prepareWithSegments('Superlongword', FONT)
     const graphemeWidths = prepared.breakableWidths[0]!
@@ -546,6 +565,25 @@ describe('layout invariants', () => {
       cursor = line.end
     }
 
+    expect(actual).toEqual(expected.lines)
+  })
+
+  test('pre-wrap rich paths replay segments after rewinding to a preserved-space break', () => {
+    const prepared = prepareWithSegments('a —)Superlongword\nb', FONT, { whiteSpace: 'pre-wrap' })
+    const width = 30
+    const expected = layoutWithLines(prepared, width, LINE_HEIGHT)
+
+    const actual = []
+    let cursor = { segmentIndex: 0, graphemeIndex: 0 }
+    while (true) {
+      const line = layoutNextLine(prepared, cursor, width)
+      if (line === null) break
+      actual.push(line)
+      cursor = line.end
+    }
+
+    expect(layout(prepared, width, LINE_HEIGHT).lineCount).toBe(expected.lineCount)
+    expect(expected.lines.map(line => line.text)).toEqual(['a ', '—)', 'Sup', 'erl', 'ong', 'wor', 'd', 'b'])
     expect(actual).toEqual(expected.lines)
   })
 
